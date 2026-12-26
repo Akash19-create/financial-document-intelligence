@@ -1,0 +1,46 @@
+# ---------------------------------------------------------------------------
+# Financial Document Intelligence System - Git ignore rules
+# ---------------------------------------------------------------------------
+
+# Environment variables and secret files ------------------------------------
+.env
+.env.*
+*.env
+!.env.example
+
+# Virtual environments -------------------------------------------------------
+.venv/
+
+# Python bytecode ------------------------------------------------------------
+__pycache__/
+*.py[cod]
+
+# Pytest cache ---------------------------------------------------------------
+.pytest_cache/
+
+# Application data (real uploaded PDFs and persisted FAISS vector store) -----
+data/uploads/
+data/vector_store/
+vectorstore/
+
+# Raw financial source documents
+data/raw/
+
+# Generated diagnostic and scratch files
+table_diagnostic.txt
+diagnose_*.txt
+
+# IDE and editor settings
+.vscode/
+.idea/
+
+# Unused generated temporary files -------------------------------------------
+__tree_tmp.txt
+*.tmp
+*.temp
+*.log
+.DS_Store
+Thumbs.db
+
+# Packaging ------------------------------------------------------------------
+*.egg-info/
