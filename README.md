@@ -289,7 +289,7 @@ Coverage includes: PDF/table extraction edge cases, BM25 tokenisation invariants
 **Akash Thota** — Aspiring AI/ML Engineer
 
 - GitHub: [github.com/your-username](https://github.com/your-username)
-- LinkedIn: [linkedin.com/in/your-username](https://www.linkedin.com/in/akash-thota-6a914735b/)
+- LinkedIn: [linkedin.com/in/Akash thota](https://www.linkedin.com/in/akash-thota-6a914735b/)
 
 
 ---
