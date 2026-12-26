@@ -20,7 +20,7 @@ The system combines table-aware PDF extraction, dense and sparse hybrid retrieva
 - **Evidence-scored citation pruning** — citations are classified as *direct* (figure match or distinctive question term) vs *related* (generic keyword overlap) vs *weak*, so pages that merely share financial vocabulary are not presented as supporting evidence.
 - **Honest fallback** — when retrieved context is insufficient, the system returns a defined fallback phrase instead of guessing.
 - **Safe document deletion** — indexed documents can be removed with integrity-checked persistence updates.
-- **374 passing automated tests** covering extraction, tokenisation, retrieval, fusion, citations, deletion, and persistence.
+- **395 passing automated tests** covering extraction, tokenisation, retrieval, fusion, citations, deletion, and persistence.
 
 ---
 
@@ -72,13 +72,13 @@ flowchart TD
 PDFs are uploaded through the Streamlit sidebar and stored under `data/uploads/`. Each file is tracked by a SHA-256 content hash so re-uploads and deletions are handled deterministically.
 
 ### 2. Text and table extraction
-`src/pdf_processor.py` extracts text page-by-page with `pypdf`, producing one LangChain `Document` per page with `source` and `page` metadata. When `pdfplumber` is installed, candidate tables are validated through structural gates plus a weighted table-likeness score; detected tables are serialised as readable structured text and removed from the plain-text stream to avoid duplication. Extraction degrades gracefully to pypdf-only output.
+`src/pdf_processor.py` extracts text page-by-page with `pypdf`, producing one LangChain `Document` per page with `source` and `page` metadata. When `pdfplumber` is installed, candidate tables are validated through structural gates plus a weighted table-likeness score; detected tables are serialised as readable structured text and removed from the plain-text stream to avoid duplication. Each pdfplumber page's parsed layout is released immediately after its page is processed, keeping peak memory bounded on large documents. Extraction degrades gracefully to pypdf-only output.
 
 ### 3. Chunking
 `src/text_processor.py` splits page-level documents with `RecursiveCharacterTextSplitter` (`CHUNK_SIZE=1000`, `CHUNK_OVERLAP=200`). Every chunk inherits its parent's `source`/`page` metadata — the foundation for citations.
 
 ### 4. Embedding generation
-`src/embeddings.py` loads `all-MiniLM-L6-v2` once as a module-level singleton and produces dense vectors locally — no embedding API required.
+`src/embeddings.py` loads `all-MiniLM-L6-v2` lazily on first use (not at startup) and produces dense vectors locally — no embedding API required. Encoding is batched and PyTorch CPU threads are capped to keep memory usage low on constrained hosts.
 
 ### 5. FAISS indexing
 Vectors and metadata are persisted under `data/vector_store/` (`index.faiss`, `manifest.json`, `metadata.pkl`) with manifest digests for integrity checking. Loading validates counts, digests, and metadata consistency before the store is usable.
@@ -93,7 +93,7 @@ Vectors and metadata are persisted under `data/vector_store/` (`index.faiss`, `m
 Rankings are fused with Reciprocal Rank Fusion (`RRF_K=60`). Additive boosters can lift candidates but never demote them: acronym-definition detection (e.g. "what does BRSR stand for"), and page-context promotion that surfaces immediate same-page neighbours of strong fused candidates already inside the candidate pool. A soft per-page cap (`MAX_CHUNKS_PER_PAGE=2`) preserves statement diversity.
 
 ### 8. LLM answer generation
-`src/qa_chain.py` formats the top-`TOP_K=4` chunks as numbered `[i] Source: <name> | Page: <n>` context blocks and calls the Groq chat API with a strict grounding system prompt. The model must answer only from the context or return the exact `FALLBACK_PHRASE`.
+`src/qa_chain.py` formats the top-`TOP_K=4` chunks as numbered `[i] Source: <name> | Page: <n>` context blocks and calls the Groq chat API with a strict grounding system prompt. When a retrieved chunk is a continuation of a multi-chunk page, a bounded excerpt of that page's first chunk (its header region — statement titles, scope labels such as Standalone/Consolidated, and period headings) is prepended as `Page header context` so table headings are not lost to chunk boundaries. The model must answer only from the context or return the exact `FALLBACK_PHRASE`, and must not assign a scope or period to figures whose column headings are missing or ambiguous.
 
 ### 9. Citation generation
 Citations are built programmatically from retrieved documents — never parsed from LLM output. Chunks are grouped by `(source, page)`; the best-evidence chunk is selected and a verbatim ≤300-character excerpt is centred on the strongest evidence region. Citations are then classified:
@@ -117,10 +117,10 @@ Below-threshold citations are dropped when stronger evidence exists, and related
 | Embeddings | Sentence Transformers `all-MiniLM-L6-v2` (local) |
 | Vector store | FAISS (`faiss-cpu`) + custom BM25 |
 | Ranking | Reciprocal Rank Fusion (RRF) |
-| LLM | Groq API (`llama-3.3-70b-versatile` by default) |
+| LLM | Groq API (`openai/gpt-oss-120b` by default) |
 | Data handling | NumPy, pandas |
 | Configuration | `python-dotenv` |
-| Testing | pytest (374 tests) |
+| Testing | pytest (395 tests) |
 
 See `requirements.txt` for dependencies.
 
@@ -142,7 +142,7 @@ financial-document-intelligence/
 │   ├── vector_store.py     # FAISS + BM25 + RRF hybrid retrieval
 │   ├── qa_chain.py         # Prompting, Groq call, fallback, citations
 │   └── utils.py            # Shared helpers
-├── tests/                  # 374 pytest cases across 7 modules
+├── tests/                  # 395 pytest cases across 8 modules
 ├── scripts/
 │   └── diagnose_table_extraction.py
 ├── data/
@@ -177,10 +177,10 @@ Create a `.env` file in the project root (never commit it):
 
 ```env
 GROQ_API_KEY=your_groq_api_key_here
-GROQ_MODEL=llama-3.3-70b-versatile   # optional override
+GROQ_MODEL=openai/gpt-oss-120b   # optional override
 ```
 
-Only `GROQ_API_KEY` is required. The embedding model runs locally and needs no key. Get a Groq key at <https://console.groq.com>.
+Only `GROQ_API_KEY` is required. `GROQ_MODEL` is optional — when unset, the default `openai/gpt-oss-120b` is used. The embedding model runs locally and needs no key. Get a Groq key at <https://console.groq.com>.
 
 > **PowerShell tip:** if `\.\.venv\Scripts\Activate.ps1` is blocked by the execution policy, run `Set-ExecutionPolicy -Scope Process Bypass` once in the same session, then retry activation. This is needed only when PowerShell prevents virtual-environment activation.
 
@@ -197,6 +197,27 @@ Then open the URL Streamlit prints (default `http://localhost:8501`).
 1. Upload one or more financial PDFs in the sidebar.
 2. Wait for indexing to complete (status shown per file).
 3. Ask a question in the chat box.
+
+---
+
+## Deploying to Streamlit Community Cloud
+
+The app runs on Streamlit Community Cloud. Two settings are resolved at runtime — environment variables / `.env` first, then Streamlit Secrets as a fallback:
+
+1. In Streamlit Cloud, open the app → **Settings → Secrets**, and add:
+
+   ```toml
+   GROQ_API_KEY = "your_groq_api_key_here"
+   GROQ_MODEL = "openai/gpt-oss-120b"   # optional override
+   ```
+
+   Only `GROQ_API_KEY` is required. `GROQ_MODEL` is optional — when unset, the default `openai/gpt-oss-120b` is used.
+
+2. Ensure the app's **Python version** and dependencies install cleanly — `requirements.txt` pins a CPU-only PyTorch build (`torch==2.16.0+cpu` via the PyTorch CPU package index) so the ~190 MB CPU wheel is installed instead of the multi-GB CUDA build. Do not remove that pin or the index line when editing dependencies.
+
+3. Memory profile: PDF extraction releases each pdfplumber page after processing, the embedding model loads lazily on first use, encodes in batches of 16, and caps PyTorch at 2 CPU threads — together these keep a 300+ page annual report within Community Cloud limits. Very large concurrent uploads may still be slow; index one document at a time if needed.
+
+> **Note:** uploaded PDFs and the FAISS index are stored on the container's ephemeral filesystem — they reset when the app sleeps/redeploys. Re-upload documents after a cold start if the index is empty.
 
 ---
 
@@ -231,7 +252,7 @@ If evidence is insufficient, the app shows the fallback message rather than an u
 ## Testing
 
 ```powershell
-# Full suite (374 tests, ~30s)
+# Full suite (395 tests, ~35s)
 .\.venv\Scripts\python.exe -m pytest -v
 
 # Single module
