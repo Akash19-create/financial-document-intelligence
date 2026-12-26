@@ -42,7 +42,9 @@ def _install_fake_model(monkeypatch: pytest.MonkeyPatch) -> list[_FakeSentenceTr
         created.append(instance)
         return instance
 
-    monkeypatch.setattr(embeddings, "SentenceTransformer", _factory)
+    monkeypatch.setattr(
+        "sentence_transformers.SentenceTransformer", _factory
+    )
     return created
 
 
@@ -63,6 +65,7 @@ def test_embed_documents_shape_dtype_and_kwargs(
         "convert_to_numpy": True,
         "normalize_embeddings": True,
         "show_progress_bar": False,
+        "batch_size": 16,
     }
 
 
@@ -136,7 +139,9 @@ def test_model_load_failure_raises_runtime_error(
     def _fail(_model_name: str) -> None:
         raise OSError("offline cache unavailable")
 
-    monkeypatch.setattr(embeddings, "SentenceTransformer", _fail)
+    monkeypatch.setattr(
+        "sentence_transformers.SentenceTransformer", _fail
+    )
 
     with pytest.raises(RuntimeError, match=EMBEDDING_MODEL):
         embeddings.embed_query("test query")

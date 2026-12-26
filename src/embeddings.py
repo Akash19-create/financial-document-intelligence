@@ -4,7 +4,7 @@ embeddings.py
 Converts text into dense vector embeddings using a local Sentence
 Transformers model.
 
-The model is loaded once at module level and reused across all calls.
+The model is loaded lazily on first use and reused across all calls.
 No API key is required. The model files are downloaded from Hugging Face
 on the first use and cached locally by the sentence-transformers library.
 
@@ -14,11 +14,12 @@ embed_documents(texts)  ->  2D numpy array  (n_texts, embedding_dim)
 embed_query(text)       ->  1D numpy array  (embedding_dim,)
 """
 
+from __future__ import annotations
+
 import logging
 from typing import Optional
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
 from src.config import EMBEDDING_MODEL
 
@@ -49,6 +50,9 @@ def _get_model() -> SentenceTransformer:
     if _model is None:
         logger.info("Loading embedding model '%s'.", EMBEDDING_MODEL)
         try:
+            # Imported lazily so PyTorch is not loaded at module import time.
+            from sentence_transformers import SentenceTransformer
+
             _model = SentenceTransformer(EMBEDDING_MODEL)
         except Exception as exc:
             raise RuntimeError(
@@ -58,6 +62,17 @@ def _get_model() -> SentenceTransformer:
                 f"Original error: {exc}"
             ) from exc
         logger.info("Embedding model '%s' loaded successfully.", EMBEDDING_MODEL)
+
+        # Limit PyTorch CPU threads to reduce memory footprint on
+        # memory-constrained hosts (e.g. Streamlit Community Cloud).
+        try:
+            import torch
+
+            torch.set_num_threads(2)
+        except Exception:
+            logger.debug(
+                "Could not configure torch thread count.", exc_info=True
+            )
 
     return _model
 
@@ -132,6 +147,7 @@ def embed_documents(texts: list[str]) -> np.ndarray:
             convert_to_numpy=True,
             normalize_embeddings=True,
             show_progress_bar=False,
+            batch_size=16,
         )
     except Exception as exc:
         raise RuntimeError(
