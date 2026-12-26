@@ -33,9 +33,28 @@ load_dotenv(PROJECT_ROOT / ".env")
 # ---------------------------------------------------------------------------
 # API credentials
 # ---------------------------------------------------------------------------
-# Read from .env. An empty string is returned if the key is not set.
+# Resolution order: environment variable / .env first, then Streamlit Cloud
+# secrets (st.secrets) as a fallback for hosted deployments where no .env
+# file exists. An empty string is returned if neither provides a key.
 # Validation is left to the modules that actually make API calls.
-GROQ_API_KEY: str = os.getenv("GROQ_API_KEY", "")
+def _read_groq_api_key() -> str:
+    """
+    Return the Groq API key from the environment, falling back to
+    Streamlit secrets. Never logs or prints the key; any failure
+    (including running outside a Streamlit runtime) yields "".
+    """
+    key = os.getenv("GROQ_API_KEY", "")
+    if key:
+        return key
+    try:
+        import streamlit as st
+
+        return str(st.secrets.get("GROQ_API_KEY", ""))
+    except Exception:
+        return ""
+
+
+GROQ_API_KEY: str = _read_groq_api_key()
 
 # ---------------------------------------------------------------------------
 # Model settings
