@@ -81,3 +81,61 @@ def test_no_streamlit_module_returns_empty(
     """Outside Streamlit (and with no env key) resolution yields ''."""
     sys.modules.pop("streamlit", None)
     assert config_module._read_groq_api_key() == ""
+
+
+# ---------------------------------------------------------------------------
+# GROQ_MODEL resolution
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def clean_model_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    return monkeypatch
+
+
+def test_model_env_var_takes_precedence(
+    monkeypatch: pytest.MonkeyPatch, restore_streamlit
+) -> None:
+    monkeypatch.setenv("GROQ_MODEL", "env-model")
+    _fake_streamlit({"GROQ_MODEL": "secret-model"})
+    assert config_module._read_groq_model() == "env-model"
+
+
+def test_model_secrets_used_when_env_missing(
+    clean_model_env, restore_streamlit
+) -> None:
+    _fake_streamlit({"GROQ_MODEL": "secret-model"})
+    assert config_module._read_groq_model() == "secret-model"
+
+
+def test_model_empty_env_falls_back_to_secrets(
+    monkeypatch: pytest.MonkeyPatch, restore_streamlit
+) -> None:
+    monkeypatch.setenv("GROQ_MODEL", "")
+    _fake_streamlit({"GROQ_MODEL": "secret-model"})
+    assert config_module._read_groq_model() == "secret-model"
+
+
+def test_model_default_when_nothing_configured(
+    clean_model_env, restore_streamlit
+) -> None:
+    _fake_streamlit({})
+    assert (
+        config_module._read_groq_model()
+        == config_module._DEFAULT_GROQ_MODEL
+    )
+
+
+def test_model_default_when_secrets_fail(
+    clean_model_env, restore_streamlit
+) -> None:
+    _fake_streamlit(None, raises=True)
+    assert (
+        config_module._read_groq_model()
+        == config_module._DEFAULT_GROQ_MODEL
+    )
+
+
+def test_model_default_value_is_gpt_oss_120b() -> None:
+    assert config_module._DEFAULT_GROQ_MODEL == "openai/gpt-oss-120b"

@@ -56,13 +56,40 @@ def _read_groq_api_key() -> str:
 
 GROQ_API_KEY: str = _read_groq_api_key()
 
+
 # ---------------------------------------------------------------------------
 # Model settings
 # ---------------------------------------------------------------------------
 # The Groq model to use for question answering.
-# Override by setting GROQ_MODEL in .env.
-# Default: llama-3.3-70b-versatile (free tier, 128k context window).
-GROQ_MODEL: str = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+# Resolution order: environment variable / .env first, then Streamlit Cloud
+# secrets (st.secrets) as a fallback for hosted deployments where no .env
+# file exists. The built-in default is Groq's recommended replacement for
+# the deprecated llama-3.3-70b-versatile model.
+# Default: openai/gpt-oss-120b.
+_DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+
+def _read_groq_model() -> str:
+    """
+    Return the Groq model name from the environment, falling back to
+    Streamlit secrets, then to _DEFAULT_GROQ_MODEL. Never logs or prints
+    secrets; any failure yields the default model.
+    """
+    model = os.getenv("GROQ_MODEL", "")
+    if model:
+        return model
+    try:
+        import streamlit as st
+
+        secret = str(st.secrets.get("GROQ_MODEL", ""))
+        if secret:
+            return secret
+    except Exception:
+        pass
+    return _DEFAULT_GROQ_MODEL
+
+
+GROQ_MODEL: str = _read_groq_model()
 
 # The Sentence Transformers model used to convert text into vector embeddings.
 # Runs locally — no API key or internet connection required after first download.
