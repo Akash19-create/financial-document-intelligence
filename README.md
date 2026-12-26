@@ -6,6 +6,8 @@ Upload financial reports and annual statements, ask questions in natural languag
 
 The system combines table-aware PDF extraction, dense and sparse hybrid retrieval, financial-domain query processing, and evidence-based citation selection to improve the reliability of answers involving financial figures and terminology.
 
+[🚀 Live Demo – Try the Application](https://financial-document-intelligence.streamlit.app)
+
 **Built with:** Python, Streamlit, FAISS, BM25, Sentence Transformers, LangChain, and Groq.
 
 ---
