@@ -56,6 +56,12 @@ FALLBACK_PHRASE = (
 # Number of characters kept as the excerpt for each source citation.
 _EXCERPT_LENGTH = 300
 
+# Maximum characters of same-page header context prepended to a
+# continuation chunk. Bounds prompt growth while preserving table
+# headings (scope labels, periods, "Columns:" lines) that chunking
+# may have separated from the data rows they describe.
+_PAGE_HEADER_EXCERPT_CHARS = 600
+
 # ---------------------------------------------------------------------------
 # Citation evidence scoring
 # ---------------------------------------------------------------------------
@@ -353,13 +359,53 @@ class QAChain:
             logger.info("Groq client initialised (model: %s).", GROQ_MODEL)
         return self._client
 
-    @staticmethod
-    def _build_context(docs: list) -> str:
+    def _page_header_excerpt(self, doc: Document) -> Optional[str]:
+        """
+        Return a bounded excerpt of the page's FIRST chunk when ``doc``
+        is a continuation chunk of the same (source, page).
+
+        Chunking can separate a table's header rows (scope labels such as
+        Standalone/Consolidated, period headings, "Columns:" lines) from
+        the data rows they describe. Prepending the page-leading excerpt
+        restores that context for the LLM without changing retrieval,
+        citations, or the documents themselves.
+
+        Returns None when the page has a single chunk, when ``doc`` is
+        already the first chunk, or when metadata is missing/invalid.
+        """
+        source = doc.metadata.get("source")
+        page = doc.metadata.get("page")
+        if (
+            not isinstance(source, str)
+            or not isinstance(page, int)
+            or isinstance(page, bool)
+        ):
+            return None
+
+        siblings = [
+            d
+            for d in self._vector_store.documents
+            if d.metadata.get("source") == source
+            and d.metadata.get("page") == page
+        ]
+        if len(siblings) <= 1 or siblings[0] is doc:
+            return None
+
+        header = siblings[0].page_content.strip()
+        if not header:
+            return None
+        return header[:_PAGE_HEADER_EXCERPT_CHARS]
+
+    def _build_context(self, docs: list) -> str:
         """
         Format retrieved documents into a numbered context block.
 
         Each entry includes the source filename, page number, and the
         full chunk text so the LLM has precise, attributable information.
+        Continuation chunks additionally receive a bounded excerpt of
+        their page's first chunk ("Page header context") so table
+        headings are not lost to chunk boundaries; the excerpt is added
+        at most once per (source, page).
 
         Parameters
         ----------
@@ -372,13 +418,19 @@ class QAChain:
             A multi-line string ready for injection into the prompt.
         """
         parts = []
+        seen_pages: set[tuple] = set()
         for i, doc in enumerate(docs, start=1):
             source = doc.metadata.get("source", "unknown")
             page = doc.metadata.get("page", "?")
-            parts.append(
-                f"[{i}] Source: {source} | Page: {page}\n"
-                f"{doc.page_content.strip()}"
-            )
+            block = f"[{i}] Source: {source} | Page: {page}\n"
+            page_key = (source, page)
+            if page_key not in seen_pages:
+                seen_pages.add(page_key)
+                excerpt = self._page_header_excerpt(doc)
+                if excerpt:
+                    block += f"Page header context:\n{excerpt}\n\n"
+            block += doc.page_content.strip()
+            parts.append(block)
         return "\n\n".join(parts)
 
     @staticmethod
@@ -556,7 +608,12 @@ class QAChain:
             "3. Do not invent financial figures, dates, names, or any other "
             "facts.\n"
             "4. Do not add a sources section to your answer. Sources are "
-            "handled separately."
+            "handled separately.\n"
+            "5. When a table's column headings are missing, truncated, or "
+            "ambiguous (for example, you cannot tell which figure belongs "
+            "to 'standalone' versus 'consolidated' or to which financial "
+            "year), state the row label and page but do NOT assign a "
+            "scope or period to the figure."
         )
 
         user_message = (

@@ -572,3 +572,159 @@ def test_structural_adverbs_cannot_anchor_direct_evidence() -> None:
         assert word not in qa_module._question_anchor_terms(q)
     # The PAT question's only former anchor is now gone entirely.
     assert "separately" not in qa_module._question_anchor_terms(_PAT_Q)
+
+
+# ---------------------------------------------------------------------------
+# Same-page header context enrichment (_build_context / _page_header_excerpt)
+# ---------------------------------------------------------------------------
+
+
+def _store_with_indexed_docs(docs: list) -> VectorStore:
+    """VectorStore whose ``documents`` mirrors the chunks on the page."""
+    store = VectorStore()
+    store.documents = list(docs)
+    return store
+
+
+def _page69_docs() -> list[Document]:
+    """Page-69-style split: header chunk first, PAT figure chunk second."""
+    return [
+        Document(_PAT_HEADER, metadata={"source": "ar.pdf", "page": 69}),
+        Document(_PAT_ROWS, metadata={"source": "ar.pdf", "page": 69}),
+    ]
+
+
+def test_continuation_chunk_receives_page_header_context() -> None:
+    """A non-first chunk of a page gets the first chunk's leading excerpt."""
+    header_doc, rows_doc = _page69_docs()
+    chain = QAChain(_store_with_indexed_docs([header_doc, rows_doc]))
+
+    context = chain._build_context([rows_doc])
+
+    assert "Page header context:" in context
+    assert "Standalone Consolidated" in context
+    assert _PAT_ROWS.split("\n")[0] in context  # figure chunk still present
+    # The header excerpt precedes the chunk body inside the same block.
+    assert context.index("Page header context:") < context.index("Expen s es")
+
+
+def test_first_chunk_gets_no_header_context() -> None:
+    """The page-leading chunk already contains the header — no prepend."""
+    header_doc, rows_doc = _page69_docs()
+    chain = QAChain(_store_with_indexed_docs([header_doc, rows_doc]))
+
+    context = chain._build_context([header_doc])
+
+    assert "Page header context:" not in context
+    assert "Standalone Consolidated" in context
+
+
+def test_header_context_deduplicated_per_page() -> None:
+    """Two continuation chunks on the same page share one header block."""
+    header_doc = Document(_PAT_HEADER, metadata={"source": "ar.pdf", "page": 69})
+    rows_a = Document(_PAT_ROWS, metadata={"source": "ar.pdf", "page": 69})
+    rows_b = Document(
+        "Closing balance of retained earnings 73,380 55,173",
+        metadata={"source": "ar.pdf", "page": 69},
+    )
+    chain = QAChain(_store_with_indexed_docs([header_doc, rows_a, rows_b]))
+
+    context = chain._build_context([rows_a, rows_b])
+
+    assert context.count("Page header context:") == 1
+
+
+def test_header_context_isolated_per_source_and_page() -> None:
+    """Headers never leak across pages or documents."""
+    header69 = Document(_PAT_HEADER, metadata={"source": "ar.pdf", "page": 69})
+    rows69 = Document(_PAT_ROWS, metadata={"source": "ar.pdf", "page": 69})
+    other_page = Document(
+        "Unrelated page text.", metadata={"source": "ar.pdf", "page": 70}
+    )
+    other_doc = Document(
+        "Different file text.", metadata={"source": "other.pdf", "page": 69}
+    )
+    chain = QAChain(
+        _store_with_indexed_docs([header69, rows69, other_page, other_doc])
+    )
+
+    context = chain._build_context([rows69, other_page, other_doc])
+
+    # Only the ar.pdf/page-69 continuation receives a header.
+    assert context.count("Page header context:") == 1
+    blocks = context.split("\n\n")
+    ar69 = [b for b in blocks if "Page: 69" in b and "ar.pdf" in b]
+    assert "Standalone Consolidated" in ar69[0]
+    assert "Unrelated page text." in context
+    assert "Different file text." in context
+
+
+def test_single_chunk_page_gets_no_header() -> None:
+    """A page with only one chunk has nothing to prepend."""
+    only = Document(_PAT_ROWS, metadata={"source": "ar.pdf", "page": 12})
+    chain = QAChain(_store_with_indexed_docs([only]))
+
+    context = chain._build_context([only])
+
+    assert "Page header context:" not in context
+
+
+def test_missing_metadata_gets_no_header() -> None:
+    """Docs without valid source/page metadata are left untouched."""
+    bare = Document("No metadata chunk.", metadata={})
+    chain = QAChain(_store_with_indexed_docs([bare]))
+
+    context = chain._build_context([bare])
+
+    assert "Page header context:" not in context
+
+
+def test_header_excerpt_is_bounded() -> None:
+    """The prepended header never exceeds _PAGE_HEADER_EXCERPT_CHARS."""
+    big_header = "H" * 2000
+    header_doc = Document(
+        big_header, metadata={"source": "ar.pdf", "page": 5}
+    )
+    rows_doc = Document(
+        "Data row.", metadata={"source": "ar.pdf", "page": 5}
+    )
+    chain = QAChain(_store_with_indexed_docs([header_doc, rows_doc]))
+
+    context = chain._build_context([rows_doc])
+
+    assert "H" * 601 not in context
+    assert "H" * 600 in context
+
+
+def test_pat_rows_chunk_sees_standalone_consolidated_header(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Page-69 regression: the PAT figure chunk's prompt carries the
+    Standalone/Consolidated scope header, and citations stay unchanged."""
+    header_doc, rows_doc = _page69_docs()
+    store = _store_with_indexed_docs([header_doc, rows_doc])
+    monkeypatch.setattr(store, "search", lambda _q, k=4: [rows_doc])
+    clients = _install_fake_groq(
+        monkeypatch,
+        lambda **_kwargs: _make_completion(_PAT_A),
+    )
+
+    result = QAChain(store).answer(_PAT_Q)
+
+    user_msg = clients[0].completions.calls[0]["messages"][1]["content"]
+    assert "Page header context:" in user_msg
+    assert "Standalone Consolidated" in user_msg
+    assert "Profit for the year" in user_msg
+    # Citations still reference only the retrieved chunk's page.
+    assert result["sources"][0]["page"] == 69
+    assert result["sources"][0]["source"] == "ar.pdf"
+
+
+def test_system_prompt_forbids_unguessed_scope_assignment() -> None:
+    """The anti-guessing rule is present in the system prompt."""
+    store = _store_with_indexed_docs([])
+    chain = QAChain(store)
+    docs = [Document("x", metadata={"source": "a.pdf", "page": 1})]
+    messages = chain._build_messages("q?", chain._build_context(docs))
+    system = messages[0]["content"]
+    assert "do NOT assign a scope or period" in system
