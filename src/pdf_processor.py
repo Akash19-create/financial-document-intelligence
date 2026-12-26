@@ -1712,67 +1712,81 @@ def extract_pdf_text(file_path: Union[str, Path]) -> list[Document]:
     try:
         for page_index, page in enumerate(reader.pages):
             page_number = page_index + 1  # convert to 1-indexed
-
             try:
-                raw_text = page.extract_text()
-            except Exception as exc:
-                # A single bad page should not abort the entire document.
-                # Log the problem and record the page as empty so the
-                # caller is informed at the end if all pages failed.
-                logger.warning(
-                    "Could not extract text from page %d of '%s': %s",
-                    page_number,
-                    filename,
-                    exc,
-                )
-                raw_text = None
+                try:
+                    raw_text = page.extract_text()
+                except Exception as exc:
+                    # A single bad page should not abort the entire document.
+                    # Log the problem and record the page as empty so the
+                    # caller is informed at the end if all pages failed.
+                    logger.warning(
+                        "Could not extract text from page %d of '%s': %s",
+                        page_number,
+                        filename,
+                        exc,
+                    )
+                    raw_text = None
 
-            plain_text = raw_text.strip() if raw_text else ""
+                plain_text = raw_text.strip() if raw_text else ""
 
-            # Detect tables and return their structured text alongside the
-            # page text that lies outside any table. When no table is
-            # found, ``base_text`` is exactly the plain pypdf text, so
-            # pages without tables are byte-for-byte unchanged.
-            try:
-                table_blocks, base_text = _tables_for_page(
-                    plumber, page_index, plain_text
-                )
-            except Exception as exc:
-                # Table extraction is an enhancement, never a hard
-                # requirement: any surprise here degrades to plain text.
-                logger.warning(
-                    "Table extraction failed on page %d of '%s': %s",
-                    page_number,
-                    filename,
-                    exc,
-                )
-                table_blocks, base_text = [], plain_text
+                # Detect tables and return their structured text alongside the
+                # page text that lies outside any table. When no table is
+                # found, ``base_text`` is exactly the plain pypdf text, so
+                # pages without tables are byte-for-byte unchanged.
+                try:
+                    table_blocks, base_text = _tables_for_page(
+                        plumber, page_index, plain_text
+                    )
+                except Exception as exc:
+                    # Table extraction is an enhancement, never a hard
+                    # requirement: any surprise here degrades to plain text.
+                    logger.warning(
+                        "Table extraction failed on page %d of '%s': %s",
+                        page_number,
+                        filename,
+                        exc,
+                    )
+                    table_blocks, base_text = [], plain_text
 
-            # Non-table text first, then each serialised table. Because the
-            # table regions were removed from ``base_text``, every figure
-            # appears exactly once across the two sources.
-            parts = [base_text] + table_blocks
-            text = "\n\n".join(part for part in parts if part).strip()
+                # Non-table text first, then each serialised table. Because the
+                # table regions were removed from ``base_text``, every figure
+                # appears exactly once across the two sources.
+                parts = [base_text] + table_blocks
+                text = "\n\n".join(part for part in parts if part).strip()
 
-            if not text:
-                logger.warning(
-                    "Page %d of '%s' yielded no extractable text "
-                    "(may be a scanned image or blank page).",
-                    page_number,
-                    filename,
-                )
-                empty_pages.append(page_number)
-                continue
+                if not text:
+                    logger.warning(
+                        "Page %d of '%s' yielded no extractable text "
+                        "(may be a scanned image or blank page).",
+                        page_number,
+                        filename,
+                    )
+                    empty_pages.append(page_number)
+                    continue
 
-            documents.append(
-                Document(
-                    page_content=text,
-                    metadata={
-                        "source": filename,
-                        "page": page_number,
-                    },
+                documents.append(
+                    Document(
+                        page_content=text,
+                        metadata={
+                            "source": filename,
+                            "page": page_number,
+                        },
+                    )
                 )
-            )
+            finally:
+                # Release this page's cached pdfplumber layout data as soon
+                # as it is no longer needed. Without this, pdfplumber keeps
+                # every page's parsed objects in memory until the whole
+                # document is closed, which can exhaust RAM on large PDFs.
+                if plumber is not None:
+                    try:
+                        plumber.pages[page_index].close()
+                    except Exception:
+                        logger.debug(
+                            "Could not release pdfplumber page %d.",
+                            page_number,
+                            exc_info=True,
+                        )
     finally:
         if plumber is not None:
             try:
